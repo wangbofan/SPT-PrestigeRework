@@ -53,11 +53,16 @@ jobs:
             echo "No release asset matching version ${VERSION} in the release-assets branch" >&2
             exit 1
           fi
-          printf 'assets://n'
+          printf 'assets:/n'
           printf '  %s\n' "${files[@]}"
           if gh release view "$TAG" >/dev/null 2>&1; then
             echo "Release ${TAG} already exists, uploading assets"
             gh release upload "$TAG" "${files[@]}" --clobber
+            # Deleting a tag turns its release into a draft; re-pushing the tag does not publish it again.
+            if [ "$(gh release view "$TAG" --json isDraft --jq .isDraft)" = "true" ]; then
+              echo "Release ${TAG} is a draft, publishing it"
+              gh release edit "$TAG" --draft=false
+            fi
           else
             echo "Creating release ${TAG}"
             NOTES="release-notes/${TAG}.md"
