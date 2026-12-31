@@ -2,6 +2,8 @@ name: Publish release
 
 on:
   push:
+    branches:
+      - main
     tags:
       - "v*"
 
@@ -14,6 +16,21 @@ jobs:
     steps:
       - name: Checkout
         uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          fetch-tags: true
+
+      - name: Resolve release tag
+        id: release_tag
+        run: |
+          set -euo pipefail
+          if [ "${GITHUB_REF_TYPE}" = "tag" ]; then
+            TAG="${GITHUB_REF_NAME}"
+          else
+            TAG="$(git describe --tags --abbrev=0)"
+          fi
+          echo "tag=${TAG}" >> "$GITHUB_OUTPUT"
+          echo "Resolved release tag: ${TAG}"
 
       - name: Fetch release assets
         run: |
@@ -24,7 +41,7 @@ jobs:
       - name: Create or update GitHub Release
         env:
           GH_TOKEN: ${{ github.token }}
-          TAG: ${{ github.ref_name }}
+          TAG: ${{ steps.release_tag.outputs.tag }}
         run: |
           set -euo pipefail
           VERSION="${TAG#v}"
@@ -36,14 +53,18 @@ jobs:
             echo "No release asset matching version ${VERSION} in the release-assets branch" >&2
             exit 1
           fi
+          printf 'assets://n'
+          printf '  %s\n' "${files[@]}"
           if gh release view "$TAG" >/dev/null 2>&1; then
+            echo "Release ${TAG} already exists, uploading assets"
             gh release upload "$TAG" "${files[@]}" --clobber
           else
+            echo "Creating release ${TAG}"
             NOTES="release-notes/${TAG}.md"
             if [ -f "$NOTES" ]; then
               TITLE="$(head -n 1 "$NOTES" | sed 's/^# *//')"
-              gh release create "$TAG" "${files[@]}" --title "$TITLE" --notes-file "$NOTES"
+              gh release create "$TAG" "${files[@]}" --title "$TITLE" --notes-file "$NOTES" --verify-tag
             else
-              gh release create "$TAG" "${files[@]}" --title "$TAG" --generate-notes
+              gh release create "$TAG" "${files[@]}" --title "$TAG" --generate-notes --verify-tag
             fi
           fi
