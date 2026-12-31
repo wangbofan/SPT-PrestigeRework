@@ -1,4 +1,3 @@
-using System.Reflection;
 using PrestigeRework.Config;
 using PrestigeRework.Patches;
 using PrestigeRework.Services;
@@ -6,15 +5,17 @@ using SPTarkov.Common.Models.Logging;
 using SPTarkov.DI.Annotations;
 using SPTarkov.Server.Core.DI;
 using SPTarkov.Server.Core.Models.Common;
-using SPTarkov.Server.Core.Models.Eft.Common.Tables;
 using SPTarkov.Server.Core.Models.Spt.Tables;
 
 namespace PrestigeRework;
 
 /// <summary>
 /// Runs after the database has been loaded (and before the web server starts):
-/// 1. rewrites the prestige level requirements to configurable player levels,
-/// 2. enables the patch that turns "obtain prestige" into a direct reward claim.
+/// 1. enables the patch that turns "obtain prestige" into an immediate, inherited prestige on the current character,
+/// 2. optionally empties the item-transfer filters (the character is not reset, so there is nothing to transfer).
+///
+/// The prestige template itself is NOT modified: every prestige level keeps the exact conditions and rewards
+/// SPT 5.0 ships (conditions are checked by the game client, exactly like in vanilla).
 /// </summary>
 [Injectable(InjectionType.Singleton, 200001)]
 public class PrestigeReworkMod : IOnLoad
@@ -44,8 +45,7 @@ public class PrestigeReworkMod : IOnLoad
         }
 
         // Enable the patch FIRST: on an SPT version whose PrestigeController.ObtainPrestige looks different
-        // the patch cannot be applied, and rewriting the requirements without it would show a "free claim"
-        // UI while the vanilla flow still queues a character wipe. In that case the mod disables itself.
+        // the patch cannot be applied, and leaving the profile on the vanilla flow is safer than anything else.
         try
         {
             _patch = new PrestigeObtainPatch();
@@ -57,75 +57,48 @@ public class PrestigeReworkMod : IOnLoad
             return Task.CompletedTask;
         }
 
-        ApplyRequiredLevels(config);
-        _logger.Success($"[PrestigeRework] Loaded: prestige level requirements set to {string.Join(" / ", GetLevels(config))}, character wipe disabled.");
+        // The mod never edits TemplateTable.Prestige.Elements[i].Conditions (nor its rewards).
+        var elements = _templateTable.Prestige?.Elements ?? [];
+
+        if (config.DisableItemTransfer)
+        {
+            DisableItemTransfers();
+        }
+
+        _logger.Success(
+            $"[PrestigeRework] Loaded: {elements.Count} vanilla prestige level(s), conditions and rewards left untouched; " +
+            $"every prestige is inherited directly by the current character (no wipe). Item transfer filter cleared: {config.DisableItemTransfer}.");
 
         return Task.CompletedTask;
     }
 
-    private void ApplyRequiredLevels(PrestigeReworkConfig config)
+    /// <summary>
+    /// With direct inheritance the player keeps every item anyway, so the item transfer page of the prestige screen
+    /// has nothing useful to select. Emptying the included-item filters leaves it empty (vanilla transfer settings
+    /// are otherwise unchanged; this is not a prestige condition).
+    /// </summary>
+    private void DisableItemTransfers()
     {
         var elements = _templateTable.Prestige?.Elements;
-        if (elements == null || elements.Count == 0)
+        if (elements == null)
         {
-            _logger.Error("[PrestigeRework] Prestige template is empty, level requirements were not changed.");
             return;
         }
 
-        for (var i = 0; i < elements.Count; i++)
+        var cleared = 0;
+        foreach (var element in elements)
         {
-            var element = elements[i];
-            element.Conditions ??= new List<QuestCondition>();
-
-            var levelCondition = element.Conditions.FirstOrDefault(condition =>
-                string.Equals(condition.ConditionType, "Level", StringComparison.OrdinalIgnoreCase));
-
-            var requiredLevel = config.GetRequiredLevel(i, levelCondition?.Value is { } value ? (int)value : 0);
-
-            if (levelCondition == null)
+            var filters = element.TransferConfigs?.StashConfig?.Filters;
+            if (filters?.IncludedItems is { Count: > 0 })
             {
-                levelCondition = new QuestCondition
-                {
-                    Id = GenerateConditionId(),
-                    DynamicLocale = false,
-                    ConditionType = "Level",
-                    CompareMethod = ">=",
-                    Index = 0,
-                };
-                element.Conditions.Insert(0, levelCondition);
-            }
-
-            levelCondition.Value = requiredLevel;
-            levelCondition.CompareMethod = ">=";
-            levelCondition.Index = 0;
-
-            if (config.KeepOnlyLevelCondition)
-            {
-                element.Conditions.RemoveAll(condition => !ReferenceEquals(condition, levelCondition));
-            }
-
-            if (config.DisableItemTransfer)
-            {
-                var filters = element.TransferConfigs?.StashConfig?.Filters;
-                if (filters?.IncludedItems != null && filters.IncludedItems.Count > 0)
-                {
-                    filters.IncludedItems = new List<MongoId>();
-                }
+                filters.IncludedItems = new List<MongoId>();
+                cleared++;
             }
         }
-    }
 
-    private IEnumerable<int> GetLevels(PrestigeReworkConfig config)
-    {
-        var elements = _templateTable.Prestige?.Elements ?? new List<PrestigeElement>();
-        for (var i = 0; i < elements.Count; i++)
+        if (cleared > 0)
         {
-            yield return config.GetRequiredLevel(i, 0);
+            _logger.Info($"[PrestigeRework] Emptied the item transfer filter of {cleared} prestige level(s) (DisableItemTransfer = true).");
         }
-    }
-
-    private static MongoId GenerateConditionId()
-    {
-        return new MongoId(Guid.NewGuid().ToString("N")[..24]);
     }
 }

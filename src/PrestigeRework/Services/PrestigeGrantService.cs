@@ -17,9 +17,11 @@ using SPTarkov.Server.Core.Utils;
 namespace PrestigeRework.Services;
 
 /// <summary>
-/// Grants a prestige level to the live profile instead of queueing a wipe + character recreation.
-/// The reward handling intentionally mirrors SPTarkov.Server.Core.Helpers.Profile.PrestigeHelper.AddPrestigeRewardsToProfile,
-/// but only for the prestige level that was just reached (the old profile keeps all earlier rewards).
+/// Grants the next prestige level to the live profile instead of queueing a wipe + character recreation.
+/// Nothing on the character is reset: level, stash, skills, traders, quests, hideout, achievements and stats are all
+/// kept (inherited directly). Only the rewards of the newly reached prestige level are granted, mirroring SPT 5.0's
+/// PrestigeHelper.AddPrestigeRewardsToProfile plus the extra pieces ProcessPendingPrestige handles in 5.0
+/// (Tarcoin rewards, per-level achievements, per-mode prestige level info).
 /// </summary>
 [Injectable(InjectionType.Singleton, 200001)]
 public class PrestigeGrantService
@@ -97,56 +99,56 @@ public class PrestigeGrantService
 
         pmc.Prestige ??= new Dictionary<string, long>();
 
-        var index = -1;
-        for (var i = 0; i < elements.Count; i++)
+        // Same rule the vanilla controller uses: the next level is the first one not claimed yet
+        // (claimed levels are stored by prestige element id in PmcData.Prestige).
+        var levelIndex = 0;
+        while (levelIndex < elements.Count && pmc.Prestige.ContainsKey(elements[levelIndex].Id))
         {
-            if (!pmc.Prestige.ContainsKey(elements[i].Id))
-            {
-                index = i;
-                break;
-            }
+            levelIndex++;
         }
 
-        if (index < 0)
+        if (levelIndex >= elements.Count)
         {
             _logger.Warning($"[PrestigeRework] Profile {fullProfile.ProfileInfo?.ProfileId} already has every prestige level, nothing to grant.");
             return;
         }
 
-        var element = elements[index];
-        var targetPrestigeLevel = index + 1;
-        var currentPrestigeLevel = pmc.Info?.PrestigeLevel ?? 0;
-        if (currentPrestigeLevel >= targetPrestigeLevel)
+        var element = elements[levelIndex];
+        var targetPrestigeLevel = levelIndex + 1;
+
+        // SPT 5.0 keeps one prestige level per game mode. Every prestige this server grants is earned in PvE,
+        // exactly like the vanilla ProcessPendingPrestige records it.
+        var alreadyRecordedLevel = pmc.Info?.GetPrestigeLevel(PrestigeGameModes.Pve) ?? 0;
+        if (alreadyRecordedLevel >= targetPrestigeLevel)
         {
-            _logger.Warning($"[PrestigeRework] Profile {fullProfile.ProfileInfo?.ProfileId} is already prestige {currentPrestigeLevel}, next level ({targetPrestigeLevel}) was already reached. Nothing to grant.");
+            _logger.Warning($"[PrestigeRework] Profile {fullProfile.ProfileInfo?.ProfileId} is already prestige {alreadyRecordedLevel} (PvE), next level ({targetPrestigeLevel}) was already reached. Nothing to grant.");
             return;
         }
 
-        var requiredLevel = _config.GetRequiredLevel(index, GetLevelConditionValue(element));
         var playerLevel = pmc.Info?.Level ?? 0;
-        if (playerLevel < requiredLevel)
-        {
-            _logger.Warning($"[PrestigeRework] Profile {fullProfile.ProfileInfo?.ProfileId} is level {playerLevel}, prestige {targetPrestigeLevel} requires level {requiredLevel}. Request ignored.");
-            return;
-        }
-
         var transferredItems = request?.Count ?? 0;
         var rewardItems = new List<Item>();
-        var customizedRewards = 0;
+        var customisationRewards = 0;
+        var skillRewards = 0;
+        var extraRepeatableRewards = 0;
+        var tarcoinRewards = 0;
 
+        // Only the rewards of the newly reached level: earlier levels were already paid out when they were claimed,
+        // and the current character keeps everything anyway (no wipe, so no re-grant of older tiers).
         foreach (var reward in element.Rewards ?? new List<Reward>())
         {
             switch (reward.Type)
             {
                 case RewardType.CustomizationDirect:
                     _profileHelper.AddHideoutCustomisationUnlock(fullProfile, reward, "prestige");
-                    customizedRewards++;
+                    customisationRewards++;
                     break;
 
                 case RewardType.Skill:
                     if (Enum.TryParse<SkillTypes>(reward.Target, true, out var skill))
                     {
                         _profileHelper.AddSkillPointsToPlayer(pmc, skill, reward.Value ?? 0.0, useSkillProgressRateMultiplier: false, adjustSkillExpForLowLevels: false);
+                        skillRewards++;
                     }
                     else
                     {
@@ -160,14 +162,9 @@ public class PrestigeGrantService
                     {
                         rewardItems.AddRange(reward.Items);
                     }
-                    else if (!string.IsNullOrEmpty(reward.Target))
-                    {
-                        // Fallback for a reward that only carries a template id
-                        rewardItems.Add(new Item { Id = new MongoId(reward.Target), Template = new MongoId(reward.Target) });
-                    }
                     else
                     {
-                        _logger.Warning($"[PrestigeRework] Item reward {reward.Id} has neither items nor a target, skipping.");
+                        _logger.Warning($"[PrestigeRework] Item reward {reward.Id} has no items, skipping.");
                     }
 
                     break;
@@ -175,13 +172,20 @@ public class PrestigeGrantService
                 case RewardType.ExtraDailyQuest:
                     if (!string.IsNullOrEmpty(reward.Target))
                     {
+                        // AddExtraRepeatableQuest adds to the existing value, so an existing bonus is kept.
                         fullProfile.AddExtraRepeatableQuest(new MongoId(reward.Target), reward.Value ?? 1);
+                        extraRepeatableRewards++;
                     }
                     else
                     {
                         _logger.Warning($"[PrestigeRework] ExtraDailyQuest reward {reward.Id} has no target, skipping.");
                     }
 
+                    break;
+
+                case RewardType.Tarcoin:
+                    // SPT 5.0 ProcessPendingPrestige credits Tarcoin separately from AddPrestigeRewardsToProfile.
+                    tarcoinRewards += Convert.ToInt32(reward.Value.GetValueOrDefault());
                     break;
 
                 case RewardType.Stub:
@@ -194,12 +198,21 @@ public class PrestigeGrantService
             }
         }
 
-        if (_config.GrantAchievements && PrestigeHelper.PrestigeAchievements.TryGetValue(element.Id, out var achievementId))
+        if (tarcoinRewards > 0)
         {
+            pmc.TarCoinBalance = pmc.TarCoinBalance.GetValueOrDefault() + tarcoinRewards;
+        }
+
+        // SPT 5.0 keys the prestige achievements by level instead of the prestige element id.
+        var achievementGranted = false;
+        if (_config.GrantAchievements && levelIndex < PrestigeHelper.PrestigeLevelAchievements.Count)
+        {
+            var achievementId = PrestigeHelper.PrestigeLevelAchievements[levelIndex];
             pmc.Achievements ??= new Dictionary<MongoId, long>();
             if (!pmc.Achievements.ContainsKey(achievementId))
             {
                 _rewardHelper.AddAchievementToProfile(fullProfile, achievementId);
+                achievementGranted = true;
             }
         }
 
@@ -209,30 +222,36 @@ public class PrestigeGrantService
         }
 
         pmc.Prestige[element.Id] = _timeUtil.GetTimeStamp();
+
         if (pmc.Info != null)
         {
-            pmc.Info.PrestigeLevel = targetPrestigeLevel;
+            // Mirror PrestigeHelper.ProcessPendingPrestige: SPT stores prestige progress in the PvE counter.
+            if (pmc.Info.GetPrestigeLevel(pmc.Info.SelectedPrestigeGameMode ?? PrestigeGameModes.Regular) == 0)
+            {
+                pmc.Info.SelectedPrestigeGameMode = PrestigeGameModes.Pve;
+            }
+
+            pmc.Info.SetPrestigeLevel(PrestigeGameModes.Pve, targetPrestigeLevel);
+            pmc.Info.UpdateShownPrestige();
         }
 
-        // The vanilla flow queues a wipe; make sure no stale wipe request survives.
+        // The vanilla flow queues a wipe; make sure no stale wipe request survives on an inherited profile.
         if (fullProfile.SptData != null)
         {
             fullProfile.SptData.PendingPrestige = null;
         }
 
+        if (fullProfile.ProfileInfo != null)
+        {
+            fullProfile.ProfileInfo.IsWiped = false;
+        }
+
         await _saveServer.SaveProfileAsync(sessionId);
 
         _logger.Success(
-            $"[PrestigeRework] Profile {fullProfile.ProfileInfo?.ProfileId} claimed prestige {targetPrestigeLevel} at level {playerLevel} " +
-            $"(required {requiredLevel}): {customizedRewards} customisation unlock(s), {rewardItems.Count} item(s) mailed, " +
-            $"{transferredItems} transferred item(s) ignored (character is not reset).");
-    }
-
-    private static int GetLevelConditionValue(PrestigeElement element)
-    {
-        var levelCondition = element.Conditions?.FirstOrDefault(condition =>
-            string.Equals(condition.ConditionType, "Level", StringComparison.OrdinalIgnoreCase));
-
-        return levelCondition?.Value is { } value ? (int)value : 0;
+            $"[PrestigeRework] Profile {fullProfile.ProfileInfo?.ProfileId} claimed prestige {targetPrestigeLevel} at level {playerLevel}: " +
+            $"{customisationRewards} customisation unlock(s), {skillRewards} skill reward(s), {rewardItems.Count} item(s) mailed, " +
+            $"{extraRepeatableRewards} extra repeatable quest(s), {tarcoinRewards} tarcoin(s), achievement granted: {achievementGranted}; " +
+            $"{transferredItems} transferred item(s) ignored (character is inherited, nothing was reset).");
     }
 }

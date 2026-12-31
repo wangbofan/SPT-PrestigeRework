@@ -1,15 +1,16 @@
 using HarmonyLib;
+using PrestigeRework.Services;
 using SPTarkov.Reflection.Patching;
 using SPTarkov.Server.Core.Controllers;
 using SPTarkov.Server.Core.Models.Common;
 using SPTarkov.Server.Core.Models.Eft.Prestige;
-using PrestigeRework.Services;
 
 namespace PrestigeRework.Patches;
 
 /// <summary>
 /// Replaces the vanilla prestige flow (queue pending prestige, flag the profile as wiped, wait for a character
-/// recreation) with an immediate grant of the next prestige level to the current character.
+/// recreation) with an immediate grant of the next prestige level to the current character. Everything the player
+/// owns stays on the character: it is inherited directly, no wipe / character recreation happens.
 /// </summary>
 public class PrestigeObtainPatch : AbstractPatch
 {

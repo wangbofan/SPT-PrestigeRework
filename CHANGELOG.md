@@ -1,5 +1,13 @@
 # Changelog
 
+## 2.0.0（SPT 5.0 移植）
+
+- 需求调整：**转生条件保持 SPT 5.0 原版不变**（移除 4.1 版的 `RequiredLevels` / `KeepOnlyLevelCondition` 及条件改写逻辑），**每次转生直接继承**（不重置角色、不清档，当前角色保留全部进度）。
+- 服务端适配 SPT 5.0.1：`Info.PrestigeLevels`（`pve` / `regular` 分模式）、按等级映射的 `PrestigeLevelAchievements`、`RewardType.Tarcoin` / `TarCoinBalance`、5.0 的 6 档转生模板与奖励；只发放刚达到的这一档奖励（外观解锁、技能点、物品邮件、额外每日任务、Tarcoin、成就）。
+- 仅按 `DisableItemTransfer` 清空每档的物品转移筛选（不属于转生条件，可关闭）。
+- 客户端插件 PrestigeSkipTransfer 2.0.0 移植到 BepInEx 6 / IL2CPP / .NET 10：改用 `BasePlugin`，访问 `StatedEftScreen._currentSelectedStateIndex`、`PrestigeTransferItemsState.SendItemsAccept()`，通过 SPT 自带的 `SPTushonka.Reflection` 做 IL2CPP Task 转换与主线程调度；删除旧的 4.1 NuGet 构建脚本。
+- `SptVersion` 改为 `~5.0.1`；SPT 4.1.x 请使用 1.0.2。
+
 ## 1.0.2
 
 **修的是 1.0.0 / 1.0.1 在 4.1.5 上装不上的问题。** 1.0.1 只是把 `SptVersion` 从 `~4.1.6` 放宽到 `~4.1.5`，方向是错的：

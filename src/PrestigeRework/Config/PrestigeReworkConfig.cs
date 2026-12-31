@@ -6,6 +6,7 @@ namespace PrestigeRework.Config;
 
 /// <summary>
 /// Config for the prestige rework. Written to / read from config/config.json next to the mod dll.
+/// The prestige conditions are deliberately NOT configurable: they always stay exactly as SPT 5.0 ships them.
 /// </summary>
 public class PrestigeReworkConfig
 {
@@ -17,29 +18,18 @@ public class PrestigeReworkConfig
         WriteIndented = true,
     };
 
-    /// <summary>Master switch. When false nothing is changed and the vanilla prestige flow is used.</summary>
+    /// <summary>Master switch. When false nothing is changed and the vanilla prestige flow (wipe + character recreation) is used.</summary>
     public bool Enabled { get; set; } = true;
 
     /// <summary>
-    /// Level required to claim prestige 1, 2, 3 and 4 (index 0..3).
-    /// If an entry is missing or <= 0 the value found in the prestige template is used.
-    /// </summary>
-    public List<int> RequiredLevels { get; set; } = [15, 25, 35, 45];
-
-    /// <summary>
-    /// true  = every prestige level only requires the level (all other requirements are hidden/removed).
-    /// false = keep the vanilla requirements and only lower the level requirement.
-    /// </summary>
-    public bool KeepOnlyLevelCondition { get; set; } = true;
-
-    /// <summary>
     /// The character is never reset, so transferring items is meaningless.
-    /// true  = empty the transfer stash filter so no item can be selected (players just press next).
+    /// true  = empty the item transfer filters of every prestige level so no item can be selected (players just press next).
     /// false = leave the vanilla transfer filters untouched.
+    /// This only changes the item transfer page; the prestige conditions/rewards are not touched.
     /// </summary>
     public bool DisableItemTransfer { get; set; } = true;
 
-    /// <summary>Grant the prestige achievement (same ids the vanilla flow uses).</summary>
+    /// <summary>Grant the prestige achievement of the newly reached level (same ids the vanilla flow uses).</summary>
     public bool GrantAchievements { get; set; } = true;
 
     /// <summary>How long reward items stay in the inbox of the player (seconds, 31536000 = 1 year).</summary>
@@ -47,16 +37,6 @@ public class PrestigeReworkConfig
 
     [JsonIgnore]
     public string FilePath { get; set; } = string.Empty;
-
-    public int GetRequiredLevel(int index, int fallbackLevel)
-    {
-        if (index >= 0 && index < RequiredLevels.Count && RequiredLevels[index] > 0)
-        {
-            return RequiredLevels[index];
-        }
-
-        return fallbackLevel > 0 ? fallbackLevel : 1;
-    }
 
     public static PrestigeReworkConfig Load<TLogger>(ISptLogger<TLogger> logger)
     {

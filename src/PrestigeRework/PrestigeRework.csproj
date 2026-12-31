@@ -7,37 +7,28 @@
     <ImplicitUsings>enable</ImplicitUsings>
     <Nullable>enable</Nullable>
     <OutputType>Library</OutputType>
-    <Version>1.0.2</Version>
+    <!-- 2.0.0: SPT 5.0 port. Prestige conditions stay vanilla; every prestige is inherited (no wipe). -->
+    <Version>2.0.0</Version>
+    <OutputPath>bin\$(Configuration)\$(ProjectName)\$(AssemblyName)\</OutputPath>
     <AppendTargetFrameworkToOutputPath>false</AppendTargetFrameworkToOutputPath>
     <GenerateDocumentationFile>false</GenerateDocumentationFile>
     <CopyLocalLockFileAssemblies>false</CopyLocalLockFileAssemblies>
+    <StaticWebAssetsEnabled>false</StaticWebAssetsEnabled>
   </PropertyGroup>
 
   <!--
-    IMPORTANT - why this compiles against an OLD SPT version instead of the one you are running:
-    the assembly reference written into the mod dll is the AssemblyVersion of the SPT assemblies it is
-    compiled against. A mod that references SPTarkov.Server.Core 4.1.6.0 CANNOT be loaded on SPT 4.1.5
-    (the runtime refuses to bind to an older assembly and drops the whole mod). Compiling against the
-    oldest supported API surface keeps the reference version low, so the mod binds on every newer
-    version too. Do not "update" SptApiPackageVersion unless you intend to drop older SPT versions.
+    SPT 5.0 only publishes pre-release NuGet packages, so the mod is compiled against the assemblies of an
+    installed SPT 5.0.x server. The DLL records the assembly version it was compiled against
+    (SPTarkov.Server.Core, Version=5.0.1.0); .NET rolls that reference forward to newer 5.0.x servers.
 
-    Default = reproducible build from the public NuGet reference assemblies (no local server needed).
-    Set -p:SptServerDir=<path to SPT_Runtime> to compile against a real installation instead; only do
-    that with a server that is NOT newer than the oldest SPT version you want to support.
+        dotnet build src/PrestigeRework/PrestigeRework.csproj -c Release -p:SptServerDir="E:\TKF\SPT_Runtime"
   -->
   <PropertyGroup>
-    <SptApiPackageVersion Condition="'$(SptApiPackageVersion)' == ''">4.1.2</SptApiPackageVersion>
-    <SptServerDir Condition="'$(SptServerDir)' == ''"></SptServerDir>
+    <SptServerDir Condition="'$(SptServerDir)' == '' and '$(SPT_SERVER_DIR)' != ''">$(SPT_SERVER_DIR)</SptServerDir>
+    <SptServerDir Condition="'$(SptServerDir)' == ''">E:\TKF\SPT_Runtime</SptServerDir>
   </PropertyGroup>
 
-  <ItemGroup Condition="'$(SptServerDir)' == ''">
-    <PackageReference Include="SPTarkov.Server.Core" Version="$(SptApiPackageVersion)" ExcludeAssets="runtime" />
-    <PackageReference Include="SPTarkov.Reflection" Version="$(SptApiPackageVersion)" ExcludeAssets="runtime" />
-    <PackageReference Include="HarmonyX" Version="2.16.1" ExcludeAssets="runtime" />
-    <PackageReference Include="SemanticVersioning" Version="3.0.0" ExcludeAssets="runtime" />
-  </ItemGroup>
-
-  <ItemGroup Condition="'$(SptServerDir)' != ''">
+  <ItemGroup>
     <Reference Include="SPTarkov.Server.Core">
       <HintPath>$(SptServerDir)\SPTarkov.Server.Core.dll</HintPath>
       <Private>false</Private>
@@ -70,19 +61,41 @@
     </None>
   </ItemGroup>
 
-  <!-- Optional: install straight into a local server while developing:
-         dotnet build -c Debug -p:SptServerDir="..." -p:DeployToServer=true -->
-  <Target Name="DeployToLocalServer" AfterTargets="Build" Condition="'$(Configuration)' == 'Debug' and '$(DeployToServer)' == 'true' and '$(SptServerDir)' != ''">
+  <Target Name="CheckSptServerDir" BeforeTargets="ResolveAssemblyReferences">
+    <Error Condition="!Exists('$(SptServerDir)\SPTarkov.Server.Core.dll')"
+           Text="Could not find SPTarkov.Server.Core.dll in '$(SptServerDir)'. Pass the folder of your SPT server, e.g. dotnet build -c Release -p:SptServerDir=&quot;E:\TKF\SPT_Runtime&quot; or set the SPT_SERVER_DIR environment variable." />
+  </Target>
+
+  <!-- Release output is staged into artifacts/ so it can be zipped for distribution -->
+  <Target Name="StagingForge" AfterTargets="Build" Condition="'$(Configuration)' == 'Release'">
+    <PropertyGroup>
+      <StagingDir Condition="'$(StagingDir)' == ''">$(MSBuildThisFileDirectory)artifacts\$(ProjectName)\SPT\user\mods\$(ProjectName)</StagingDir>
+    </PropertyGroup>
+    <MakeDir Directories="$(StagingDir)" Condition="!Exists('$(StagingDir)')" />
     <ItemGroup>
-      <BuiltAssembly Include="$(TargetPath)" />
-      <BuiltSymbols Include="$(TargetDir)$(TargetName).pdb" Condition="Exists('$(TargetDir)$(TargetName).pdb')" />
-      <BuiltConfig Include="$(TargetDir)Config\config.json" Condition="Exists('$(TargetDir)Config\config.json')" />
+      <DllFiles Include="$(OutputPath)*.dll" />
+      <ConfigFolder Include="$(OutputPath)Config\**\*.*" />
     </ItemGroup>
-    <MakeDir Directories="$(SptServerDir)\user\mods\$(AssemblyName)\Config" />
-    <Copy SourceFiles="@(BuiltAssembly)" DestinationFolder="$(SptServerDir)\user\mods\$(AssemblyName)" />
-    <Copy SourceFiles="@(BuiltSymbols)" DestinationFolder="$(SptServerDir)\user\mods\$(AssemblyName)" Condition="'@(BuiltSymbols)' != ''" />
-    <Copy SourceFiles="@(BuiltConfig)" DestinationFolder="$(SptServerDir)\user\mods\$(AssemblyName)\Config" Condition="'@(BuiltConfig)' != ''" />
-    <Message Importance="high" Text="Deployed $(AssemblyName) to $(SptServerDir)\user\mods\$(AssemblyName)" />
+    <Message Importance="high" Text="Copying release build to $(StagingDir)" />
+    <Copy SourceFiles="@(DllFiles)" DestinationFolder="$(StagingDir)" SkipUnchangedFiles="true" />
+    <Copy SourceFiles="@(ConfigFolder)" DestinationFiles="@(ConfigFolder->'$(StagingDir)\config\%(RecursiveDir)%(Filename)%(Extension)')" SkipUnchangedFiles="true" />
+    <Copy SourceFiles="$(MSBuildThisFileDirectory)README.md" DestinationFolder="$(StagingDir)" SkipUnchangedFiles="true" Condition="Exists('$(MSBuildThisFileDirectory)README.md')" />
+  </Target>
+
+  <!-- Also drop a copy into the installed server's user/mods folder on release builds. -->
+  <Target Name="ReleaseDeploy" AfterTargets="StagingForge" Condition="'$(Configuration)' == 'Release' and '$(SkipModCopy)' != 'true'">
+    <PropertyGroup>
+      <ReleaseStaging>$(SptServerDir)\user\mods\$(ProjectName)</ReleaseStaging>
+    </PropertyGroup>
+    <MakeDir Directories="$(ReleaseStaging)" />
+    <ItemGroup>
+      <ReleaseDlls Include="$(OutputPath)*.dll" />
+      <ReleaseConfig Include="$(OutputPath)Config\**\*.*" />
+    </ItemGroup>
+    <Message Importance="high" Text="Deploying release build to $(ReleaseStaging)" />
+    <Copy SourceFiles="@(ReleaseDlls)" DestinationFolder="$(ReleaseStaging)" SkipUnchangedFiles="true" />
+    <Copy SourceFiles="@(ReleaseConfig)" DestinationFiles="@(ReleaseConfig->'$(ReleaseStaging)\config\%(RecursiveDir)%(Filename)%(Extension)')" SkipUnchangedFiles="true" />
+    <Copy SourceFiles="$(MSBuildThisFileDirectory)README.md" DestinationFolder="$(ReleaseStaging)" SkipUnchangedFiles="true" Condition="Exists('$(MSBuildThisFileDirectory)README.md')" />
   </Target>
 
 </Project>

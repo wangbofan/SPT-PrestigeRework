@@ -1,16 +1,27 @@
 using System;
 using System.Reflection;
 using System.Threading.Tasks;
+using EFT.UI;
 using HarmonyLib;
+using SPTushonka.Reflection.Il2Cpp;
+
+using Il2CppTask = Il2CppSystem.Threading.Tasks.Task;
 
 namespace PrestigeRework.SkipTransfer
 {
     /// <summary>
     /// ObtainPrestigeScreen runs three states: 0 = confirmation, 1 = item transfer, 2 = obtain animation.
+    ///   - opening the screen asks for state 0 (the confirmation page);
     ///   - "next" on the confirmation state asks for state 1 (the pointless transfer screen);
-    ///   - opening the screen asks for state 0 (the confirmation page).
     /// We intercept those two transitions, send the prestige request through the original client code
     /// (PrestigeTransferItemsState.SendItemsAccept) and jump straight to the animation state.
+    ///
+    /// SPT 5.0 notes:
+    ///   - _currentSelectedStateIndex moved to the StatedEftScreen base class (still accessible as a public field in
+    ///     the interop assembly), _transferItemsState is still on ObtainPrestigeScreen and SendItemsAccept still
+    ///     returns Task&lt;bool&gt;.
+    ///   - IL2CPP tasks are converted with SPTushonka.Reflection's AsManaged()/ToIl2Cpp() helpers; the plugin's Load
+    ///     installs the main-thread SynchronizationContext so awaits resume on the Unity main thread.
     /// </summary>
     internal static class PrestigeScreenSkipPatch
     {
@@ -18,35 +29,16 @@ namespace PrestigeRework.SkipTransfer
         private const string ScreenTypeName = "EFT.UI.ObtainPrestigeScreen";
 
         private static MethodInfo _showAnotherState;
-        private static FieldInfo _transferStateField;
-        private static FieldInfo _currentStateField;
-        private static MethodInfo _sendItemsAccept;
         private static bool _running;
 
         internal static void Install()
         {
             try
             {
-                var screenType = AccessTools.TypeByName(ScreenTypeName);
-                if (screenType == null)
+                _showAnotherState = AccessTools.Method(typeof(ObtainPrestigeScreen), "ShowAnotherState", new[] { typeof(int) });
+                if (_showAnotherState == null)
                 {
-                    Error("type " + ScreenTypeName + " not found - is this SPT 4.1.6?");
-                    return;
-                }
-
-                _showAnotherState = screenType.GetMethod("ShowAnotherState", Instance, null, new[] { typeof(int) }, null);
-                _transferStateField = screenType.GetField("_transferItemsState", Instance);
-                _currentStateField = screenType.GetField("_currentSelectedStateIndex", Instance);
-                if (_showAnotherState == null || _transferStateField == null || _currentStateField == null)
-                {
-                    Error("could not resolve ObtainPrestigeScreen.ShowAnotherState / _transferItemsState / _currentSelectedStateIndex");
-                    return;
-                }
-
-                _sendItemsAccept = _transferStateField.FieldType.GetMethod("SendItemsAccept", Instance, null, Type.EmptyTypes, null);
-                if (_sendItemsAccept == null)
-                {
-                    Error("could not resolve PrestigeTransferItemsState.SendItemsAccept");
+                    Error("could not resolve " + ScreenTypeName + ".ShowAnotherState(int)");
                     return;
                 }
 
@@ -62,7 +54,7 @@ namespace PrestigeRework.SkipTransfer
             }
         }
 
-        private static bool Prefix(object __instance, int stateIndex, ref Task __result)
+        private static bool Prefix(ObtainPrestigeScreen __instance, int stateIndex, ref Il2CppTask __result)
         {
             if (__instance == null || _running)
             {
@@ -79,7 +71,7 @@ namespace PrestigeRework.SkipTransfer
             int current;
             try
             {
-                current = (int)_currentStateField.GetValue(__instance);
+                current = __instance._currentSelectedStateIndex;
             }
             catch (Exception e)
             {
@@ -92,7 +84,17 @@ namespace PrestigeRework.SkipTransfer
             {
                 Info("skipping the confirmation screen for " + __instance.GetType().Name + ".");
                 _running = true;
-                __result = RunAsync(__instance, 0);
+                try
+                {
+                    __result = RunAsync(__instance, 0, 1).ToIl2Cpp();
+                }
+                catch (Exception e)
+                {
+                    _running = false;
+                    Error("could not start the prestige request: " + e);
+                    return true;
+                }
+
                 return false;
             }
 
@@ -101,29 +103,28 @@ namespace PrestigeRework.SkipTransfer
             {
                 Info("skipping the item transfer screen for " + __instance.GetType().Name + ".");
                 _running = true;
-                __result = RunAsync(__instance, 1);
+                try
+                {
+                    __result = RunAsync(__instance, 1, 1).ToIl2Cpp();
+                }
+                catch (Exception e)
+                {
+                    _running = false;
+                    Error("could not start the prestige request: " + e);
+                    return true;
+                }
+
                 return false;
             }
 
             return true;
         }
 
-        private static async Task RunAsync(object screen, int fallbackState)
+        private static async Task RunAsync(ObtainPrestigeScreen screen, int fallbackState, int animationState)
         {
             try
             {
-                object transfer;
-                try
-                {
-                    transfer = _transferStateField.GetValue(screen);
-                }
-                catch (Exception e)
-                {
-                    Error("could not read _transferItemsState: " + e);
-                    await ShowAsync(screen, fallbackState);
-                    return;
-                }
-
+                var transfer = screen._transferItemsState;
                 if (transfer == null)
                 {
                     Error("_transferItemsState is null, falling back to the vanilla screen");
@@ -134,13 +135,7 @@ namespace PrestigeRework.SkipTransfer
                 bool accepted;
                 try
                 {
-                    var task = _sendItemsAccept.Invoke(transfer, null) as Task<bool>;
-                    if (task == null)
-                    {
-                        throw new InvalidOperationException("SendItemsAccept did not return Task<bool>");
-                    }
-
-                    accepted = await task;
+                    accepted = await transfer.SendItemsAccept().AsManaged();
                 }
                 catch (Exception e)
                 {
@@ -157,7 +152,7 @@ namespace PrestigeRework.SkipTransfer
                     return;
                 }
 
-                await ShowAsync(screen, 2);
+                await ShowAsync(screen, animationState);
             }
             catch (Exception e)
             {
@@ -169,22 +164,24 @@ namespace PrestigeRework.SkipTransfer
             }
         }
 
-        private static Task ShowAsync(object screen, int stateIndex)
+        private static async Task ShowAsync(ObtainPrestigeScreen screen, int stateIndex)
         {
             try
             {
-                var task = _showAnotherState.Invoke(screen, new object[] { stateIndex }) as Task;
-                return task ?? Task.CompletedTask;
+                var task = screen.ShowAnotherState(stateIndex);
+                if (task != null)
+                {
+                    await task.AsManaged();
+                }
             }
             catch (Exception e)
             {
                 Error("ShowAnotherState(" + stateIndex + ") failed: " + e);
-                return Task.CompletedTask;
             }
         }
 
-        private static void Info(string message) => PrestigeSkipTransferPlugin.Log?.LogInfo(message);
-        private static void Warning(string message) => PrestigeSkipTransferPlugin.Log?.LogWarning(message);
-        private static void Error(string message) => PrestigeSkipTransferPlugin.Log?.LogError(message);
+        private static void Info(string message) => PrestigeSkipTransferPlugin.Logger?.LogInfo(message);
+        private static void Warning(string message) => PrestigeSkipTransferPlugin.Logger?.LogWarning(message);
+        private static void Error(string message) => PrestigeSkipTransferPlugin.Logger?.LogError(message);
     }
 }
