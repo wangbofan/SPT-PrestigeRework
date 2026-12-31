@@ -28,7 +28,10 @@ jobs:
         run: |
           set -euo pipefail
           VERSION="${TAG#v}"
-          mapfile -t files < <(find "$RUNNER_TEMP/assets" -maxdepth 1 -name "*.zip" -name "*${VERSION}*" | sort)
+          mapfile -t files < <(
+            find "$RUNNER_TEMP/assets" -maxdepth 1 -type f \
+              \( -name "*${VERSION}*.zip" -o -name "SPT5.0-Mods-Bundle.zip" \) | sort
+          )
           if [ "${#files[@]}" -eq 0 ]; then
             echo "No release asset matching version ${VERSION} in the release-assets branch" >&2
             exit 1
