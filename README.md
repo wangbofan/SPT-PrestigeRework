@@ -188,8 +188,9 @@ Prefix 只要看到 `stateIndex == 0`（`SkipConfirmation`）或 `stateIndex == 
     系统邮件收到 2 件物品；**角色未清档**：等级仍 3、仓库 434 件物品不变、16 个任务、商人好感、藏身处等级全部保留，`wipe=false`、`pendingPrestige=null`。
   - 第 2 次：只发第 2 档奖励（5 个外观解锁、1 个技能奖励、3 件物品邮件、2 个额外每日任务、50 Tarcoin、第 2 个成就），`PrestigeLevels.pve = 2`，仓库/任务/等级仍不变，第 1 档奖励没有重复发。
 - 客户端插件：在真实 5.0 客户端启动后，`BepInEx\LogOutput.log` 记录 `Loading [PrestigeSkipTransfer 2.0.1]` 与
-  `patched EFT.UI.ObtainPrestigeScreen.ShowAnotherState -> confirmation / item transfer states are skipped.`，无报错；
-  客户端连续领取多档转生时，每次打开界面都会记录 `skipping the confirmation page ...` → `prestige request accepted, showing the prestige animation.`。
+  `patched EFT.UI.ObtainPrestigeScreen.ShowAnotherState -> confirmation / item transfer states are skipped.`，无报错。
+  每次打开转生界面（无论第几档）预期记录 `skipping the confirmation page ...` → `prestige request accepted, showing the prestige animation.`，
+  不再出现原版确认页 /「向自己发送物品」页。
 - 测试完成后已把测试存档恢复为测试前状态，服务端/客户端进程均已关闭。
 
 ---
