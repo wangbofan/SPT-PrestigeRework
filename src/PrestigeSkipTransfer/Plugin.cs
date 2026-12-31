@@ -16,7 +16,7 @@ namespace PrestigeRework.SkipTransfer
     {
         public const string PluginGuid = "com.wangbofan.prestigerework.skiptransfer";
         public const string PluginName = "PrestigeSkipTransfer";
-        public const string PluginVersion = "2.0.0";
+        public const string PluginVersion = "2.0.1";
 
         internal static ManualLogSource Logger;
         internal static ConfigEntry<bool> SkipConfirmation;

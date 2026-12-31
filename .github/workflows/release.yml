@@ -1,0 +1,46 @@
+name: Publish release
+
+on:
+  push:
+    tags:
+      - "v*"
+
+permissions:
+  contents: write
+
+jobs:
+  publish:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Fetch release assets
+        run: |
+          set -euo pipefail
+          git fetch --depth=1 origin release-assets:release-assets
+          git worktree add --detach "$RUNNER_TEMP/assets" release-assets
+
+      - name: Create or update GitHub Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ github.ref_name }}
+        run: |
+          set -euo pipefail
+          VERSION="${TAG#v}"
+          mapfile -t files < <(find "$RUNNER_TEMP/assets" -maxdepth 1 -name "*.zip" -name "*${VERSION}*" | sort)
+          if [ "${#files[@]}" -eq 0 ]; then
+            echo "No release asset matching version ${VERSION} in the release-assets branch" >&2
+            exit 1
+          fi
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            gh release upload "$TAG" "${files[@]}" --clobber
+          else
+            NOTES="release-notes/${TAG}.md"
+            if [ -f "$NOTES" ]; then
+              TITLE="$(head -n 1 "$NOTES" | sed 's/^# *//')"
+              gh release create "$TAG" "${files[@]}" --title "$TITLE" --notes-file "$NOTES"
+            else
+              gh release create "$TAG" "${files[@]}" --title "$TAG" --generate-notes
+            fi
+          fi

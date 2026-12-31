@@ -10,16 +10,20 @@ using Il2CppTask = Il2CppSystem.Threading.Tasks.Task;
 namespace PrestigeRework.SkipTransfer
 {
     /// <summary>
-    /// ObtainPrestigeScreen runs three states: 0 = confirmation, 1 = item transfer, 2 = obtain animation.
-    ///   - opening the screen asks for state 0 (the confirmation page);
-    ///   - "next" on the confirmation state asks for state 1 (the pointless transfer screen);
-    /// We intercept those two transitions, send the prestige request through the original client code
-    /// (PrestigeTransferItemsState.SendItemsAccept) and jump straight to the animation state.
+    /// ObtainPrestigeScreen runs three states: 0 = confirmation page, 1 = "send items to yourself" transfer page,
+    /// 2 = obtain animation.
+    ///   - opening the screen asks for state 0 (ShowFirstState -> ShowAnotherState(0));
+    ///   - "next" on the confirmation state asks for state 1.
+    /// With direct inheritance both pages are pointless, so the prefix turns either request into the original
+    /// prestige request (PrestigeTransferItemsState.SendItemsAccept) followed by the animation state.
+    ///
+    /// It deliberately does NOT check _currentSelectedStateIndex: EFT keeps the last state index when the screen is
+    /// closed and reopened, so the old "current &lt; 0" test only matched the very first open and later prestiges
+    /// fell back to the vanilla screens (including the "send items to yourself" page).
     ///
     /// SPT 5.0 notes:
-    ///   - _currentSelectedStateIndex moved to the StatedEftScreen base class (still accessible as a public field in
-    ///     the interop assembly), _transferItemsState is still on ObtainPrestigeScreen and SendItemsAccept still
-    ///     returns Task&lt;bool&gt;.
+    ///   - _currentSelectedStateIndex lives on the StatedEftScreen base class, _transferItemsState is still on
+    ///     ObtainPrestigeScreen and SendItemsAccept still returns Task&lt;bool&gt;.
     ///   - IL2CPP tasks are converted with SPTushonka.Reflection's AsManaged()/ToIl2Cpp() helpers; the plugin's Load
     ///     installs the main-thread SynchronizationContext so awaits resume on the Unity main thread.
     /// </summary>
@@ -27,6 +31,9 @@ namespace PrestigeRework.SkipTransfer
     {
         private const BindingFlags Instance = BindingFlags.Instance | BindingFlags.Public | BindingFlags.NonPublic;
         private const string ScreenTypeName = "EFT.UI.ObtainPrestigeScreen";
+        private const int ConfirmationState = 0;
+        private const int TransferItemsState = 1;
+        private const int ObtainAnimationState = 2;
 
         private static MethodInfo _showAnotherState;
         private static bool _running;
@@ -68,59 +75,31 @@ namespace PrestigeRework.SkipTransfer
                 return true;
             }
 
-            int current;
-            try
+            // state 0 = screen just opened, state 1 = "next" pressed on the confirmation page
+            bool skip = (stateIndex == ConfirmationState && skipConfirmation)
+                        || (stateIndex == TransferItemsState && skipTransfer);
+            if (!skip)
             {
-                current = __instance._currentSelectedStateIndex;
-            }
-            catch (Exception e)
-            {
-                Error("could not read _currentSelectedStateIndex: " + e);
                 return true;
             }
 
-            // the screen was just opened: state 0 with no state selected yet
-            if (skipConfirmation && stateIndex == 0 && current < 0)
+            Info("skipping the " + (stateIndex == ConfirmationState ? "confirmation" : "item transfer") + " page for " + __instance.GetType().Name + ".");
+            _running = true;
+            try
             {
-                Info("skipping the confirmation screen for " + __instance.GetType().Name + ".");
-                _running = true;
-                try
-                {
-                    __result = RunAsync(__instance, 0, 1).ToIl2Cpp();
-                }
-                catch (Exception e)
-                {
-                    _running = false;
-                    Error("could not start the prestige request: " + e);
-                    return true;
-                }
-
-                return false;
+                __result = RunAsync(__instance, stateIndex).ToIl2Cpp();
+            }
+            catch (Exception e)
+            {
+                _running = false;
+                Error("could not start the prestige request: " + e);
+                return true;
             }
 
-            // "next" on the confirmation state: the original code would show the transfer screen
-            if (skipTransfer && stateIndex == 1 && current == 0)
-            {
-                Info("skipping the item transfer screen for " + __instance.GetType().Name + ".");
-                _running = true;
-                try
-                {
-                    __result = RunAsync(__instance, 1, 1).ToIl2Cpp();
-                }
-                catch (Exception e)
-                {
-                    _running = false;
-                    Error("could not start the prestige request: " + e);
-                    return true;
-                }
-
-                return false;
-            }
-
-            return true;
+            return false;
         }
 
-        private static async Task RunAsync(ObtainPrestigeScreen screen, int fallbackState, int animationState)
+        private static async Task RunAsync(ObtainPrestigeScreen screen, int fallbackState)
         {
             try
             {
@@ -152,7 +131,8 @@ namespace PrestigeRework.SkipTransfer
                     return;
                 }
 
-                await ShowAsync(screen, animationState);
+                Info("prestige request accepted, showing the prestige animation.");
+                await ShowAsync(screen, ObtainAnimationState);
             }
             catch (Exception e)
             {

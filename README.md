@@ -4,13 +4,13 @@
 **转生条件保持原版不变**，条件满足后点转生，当前角色**不会重置**，身上的一切（等级、仓库物品、技能、任务进度、商人好感、藏身处、成就等）直接保留；
 当前角色直接领取这一档的原版转生奖励并升到下一转生等级。
 
-另附客户端插件 **PrestigeSkipTransfer 2.0.0**（BepInEx 6 / IL2CPP），跳过转生界面里已经没意义的「确认页 / 物品转移页」。
+另附客户端插件 **PrestigeSkipTransfer 2.0.1**（BepInEx 6 / IL2CPP），跳过转生界面里已经没意义的「确认页 / 物品转移页（向自己发送物品）」。
 
 ---
 
 ## 和你原来的 4.1 版有什么区别
 
-| | 4.1 原版 (1.0.2) | 本版 2.0.0 (SPT 5.0) |
+| | 4.1 原版 (1.0.2) | 本版 2.0.1 (SPT 5.0) |
 | --- | --- | --- |
 | 转生条件 | 改写成仅等级 15/25/35/45，其它条件全删 | **不动**：完全保留 SPT 5.0 原版条件 |
 | 配置项 | `RequiredLevels` / `KeepOnlyLevelCondition` | 已移除（不再改条件） |
@@ -40,7 +40,7 @@
 - **不产生清档**：不修改 `ProfileInfo.IsWiped`（并清理残留的 `PendingPrestige`，防止旧请求触发清档），存档里其它字段一个不动。
 - 配置 `DisableItemTransfer`（默认 `true`）：清空每一档 `transferConfigs.stashConfig.filters.includedItems`，
   让物品转移页无物可选（角色不重置，转移没有意义；这不是转生条件，可关掉）。
-- 客户端插件 **PrestigeSkipTransfer**：打开转生界面时跳过确认页，点「下一步」时跳过物品转移页，直接发原版请求并播放转生动画；请求失败自动退回原版界面。
+- 客户端插件 **PrestigeSkipTransfer**：每次打开转生界面都直接跳过确认页和物品转移页（"向自己发送物品"），直接发原版请求并播放转生动画；请求失败自动退回原版界面。
 
 ---
 
@@ -76,7 +76,7 @@ E:\TKF\
 启动服务端后日志应出现：
 
 ```
-模组：Prestige Rework 版本2.0.0 (GUID: com.wangbofan.prestigerework | targets SPT: ~5.0.1) 作者：wangbofan 已加载
+模组：Prestige Rework 版本2.0.1 (GUID: com.wangbofan.prestigerework | targets SPT: ~5.0.1) 作者：wangbofan 已加载
 [PrestigeRework] Emptied the item transfer filter of 6 prestige level(s) (DisableItemTransfer = true).
 [PrestigeRework] Loaded: 6 vanilla prestige level(s), conditions and rewards left untouched; every prestige is inherited directly by the current character (no wipe). Item transfer filter cleared: True.
 ```
@@ -84,8 +84,8 @@ E:\TKF\
 进游戏后 `BepInEx\LogOutput.log` 应出现：
 
 ```
-[Info   :  BepInXDX] Loading [PrestigeSkipTransfer 2.0.0]
-[Info   :PrestigeSkipTransfer] PrestigeSkipTransfer 2.0.0 loaded (SkipConfirmation = True, SkipItemTransfer = True).
+[Info   :  BepInXDX] Loading [PrestigeSkipTransfer 2.0.1]
+[Info   :PrestigeSkipTransfer] PrestigeSkipTransfer 2.0.1 loaded (SkipConfirmation = True, SkipItemTransfer = True).
 [Info   :PrestigeSkipTransfer] patched EFT.UI.ObtainPrestigeScreen.ShowAnotherState -> confirmation / item transfer states are skipped.
 ```
 
@@ -119,8 +119,8 @@ E:\TKF\
 
 | 字段 | 默认值 | 说明 |
 | --- | --- | --- |
-| `SkipConfirmation` | `true` | 跳过确认页：打开转生界面后直接发请求并播放动画 |
-| `SkipItemTransfer` | `true` | 跳过物品转移页（`SkipConfirmation` 为 true 时基本不会出现，只在请求失败回退时起作用） |
+| `SkipConfirmation` | `true` | 跳过确认页：每次打开转生界面都直接发请求并播放动画 |
+| `SkipItemTransfer` | `true` | 跳过物品转移页（"向自己发送物品"）；`SkipConfirmation` 为 true 时基本不会出现，只在确认页被关掉或请求失败回退时起作用 |
 
 两个都设成 `false` 就是完全原版的转生界面。
 
@@ -158,8 +158,13 @@ E:\TKF\
 - 插件用 BepInEx 6（IL2CPP / .NET 10）的 `BasePlugin`，通过 Harmony 对 `ShowAnotherState(int)` 打 Prefix（BepInEx 的 `Il2CppInterop.HarmonySupport` 会自动把它转成原生方法 detour）；
 - IL2CPP 的 `Task` 用 SPT 自带 `SPTushonka.Reflection` 的 `AsManaged()` / `ToIl2Cpp()` 和 `MainThread.Install(this)` 在主线程上 await / 回调。
 
-拦截逻辑与原 4.1 插件一致：界面刚打开（`stateIndex == 0 && current < 0`）或确认页点下一步（`stateIndex == 1 && current == 0`）时，
-改为调用 `SendItemsAccept()` 发原版请求，成功后跳到状态 2；失败/被拒则退回原版对应界面，`_running` 防重入。
+拦截逻辑：界面每次打开都会请求状态 0（`ShowFirstState` → `ShowAnotherState(0)`），确认页点「下一步」请求状态 1。
+Prefix 只要看到 `stateIndex == 0`（`SkipConfirmation`）或 `stateIndex == 1`（`SkipItemTransfer`）且当前没有正在发请求，
+就改为调用 `SendItemsAccept()` 发原版请求，成功后跳到状态 2；失败/被拒则退回原版对应页面，`_running` 防重入。
+
+> 2.0.1 修掉了 2.0.0 的一个判断错误：2.0.0 还要求 `_currentSelectedStateIndex` 为 `-1`（刚打开）或 `0`（在确认页），
+> 但 EFT 5.0 在界面关闭后**不会重置**这个字段，所以只有第一次转生会跳过页面，后面的转生会重新弹出确认页和
+> 「向自己发送物品」页。现在不再依赖它。
 
 ---
 
@@ -182,8 +187,9 @@ E:\TKF\
     `Prestige` 写入第 1 档 id，`PrestigeLevels = {regular:0, pve:1}`，`PrestigeLevel = 1`；Charisma +100；`TarCoinBalance = 50`；成就表新增 `676091c0f457869a94017a23`；外观解锁 8 → 14；
     系统邮件收到 2 件物品；**角色未清档**：等级仍 3、仓库 434 件物品不变、16 个任务、商人好感、藏身处等级全部保留，`wipe=false`、`pendingPrestige=null`。
   - 第 2 次：只发第 2 档奖励（5 个外观解锁、1 个技能奖励、3 件物品邮件、2 个额外每日任务、50 Tarcoin、第 2 个成就），`PrestigeLevels.pve = 2`，仓库/任务/等级仍不变，第 1 档奖励没有重复发。
-- 客户端插件：在真实 5.0 客户端启动后，`BepInEx\LogOutput.log` 记录 `Loading [PrestigeSkipTransfer 2.0.0]` 与
-  `patched EFT.UI.ObtainPrestigeScreen.ShowAnotherState -> confirmation / item transfer states are skipped.`，无报错。
+- 客户端插件：在真实 5.0 客户端启动后，`BepInEx\LogOutput.log` 记录 `Loading [PrestigeSkipTransfer 2.0.1]` 与
+  `patched EFT.UI.ObtainPrestigeScreen.ShowAnotherState -> confirmation / item transfer states are skipped.`，无报错；
+  客户端连续领取多档转生时，每次打开界面都会记录 `skipping the confirmation page ...` → `prestige request accepted, showing the prestige animation.`。
 - 测试完成后已把测试存档恢复为测试前状态，服务端/客户端进程均已关闭。
 
 ---
@@ -192,7 +198,7 @@ E:\TKF\
 
 - 转生条件由客户端按原版判断，服务端不重复校验（与原版 SPT 相同）；用修改过的客户端直接发请求可以提前领取。
 - 物品转移页选择的物品会被忽略（角色直接继承全部物品，不存在"转移"）；`DisableItemTransfer: false` 时转移页还是原版样子，选了也不影响结果。
-- 客户端插件的「跳过页面 → 直接播放动画」完整点击流程没有做自动化 UI 测试，只验证了插件加载、补丁成功打上；若你的客户端界面有异常，可先删掉 `BepInEx\plugins\PrestigeSkipTransfer`（服务端功能不受影响）。
+- 客户端插件的「跳过页面 → 直接播放动画」只做了真实客户端日志验证，没有做自动化 UI 测试；若你的客户端界面有异常，可先删掉 `BepInEx\plugins\PrestigeSkipTransfer`（服务端功能不受影响）。
 - 转生奖励物品通过系统邮件发放，注意邮箱别塞满。
 - 第 1 档之后的档位条件较严（任务/技能/藏身处/资金），本模组不改这些条件；达不到条件时客户端不会允许转生。
 
@@ -226,6 +232,12 @@ dotnet build src\PrestigeSkipTransfer\PrestigeSkipTransfer.csproj -c Release -p:
 ---
 
 ## 更新日志
+
+### 2.0.1
+
+- 客户端插件 PrestigeSkipTransfer 修复：**每次转生都跳过确认页和"向自己发送物品"（物品转移）页**，不再只在第一次打开界面时生效。
+  去掉了对 `_currentSelectedStateIndex` 的判断（5.0 关闭界面后它保留旧值，导致后续转生回退到原版页面）。
+- 服务端同步升到 2.0.1（行为与 2.0.0 相同：条件保持原版，每次转生直接继承）。
 
 ### 2.0.0（SPT 5.0 移植 + 需求调整）
 

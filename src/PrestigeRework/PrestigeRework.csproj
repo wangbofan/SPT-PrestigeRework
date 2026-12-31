@@ -7,8 +7,8 @@
     <ImplicitUsings>enable</ImplicitUsings>
     <Nullable>enable</Nullable>
     <OutputType>Library</OutputType>
-    <!-- 2.0.0: SPT 5.0 port. Prestige conditions stay vanilla; every prestige is inherited (no wipe). -->
-    <Version>2.0.0</Version>
+    <!-- 2.0.1: SPT 5.0 port. Prestige conditions stay vanilla; every prestige is inherited (no wipe). -->
+    <Version>2.0.1</Version>
     <OutputPath>bin\$(Configuration)\$(ProjectName)\$(AssemblyName)\</OutputPath>
     <AppendTargetFrameworkToOutputPath>false</AppendTargetFrameworkToOutputPath>
     <GenerateDocumentationFile>false</GenerateDocumentationFile>

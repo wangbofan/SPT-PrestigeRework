@@ -10,9 +10,9 @@ public record ModMetadata : IModMetadata
     public string Name { get; init; } = "Prestige Rework";
     public string Author { get; init; } = "wangbofan";
     public List<string>? Contributors { get; init; } = null;
-    // 2.0.0 is compiled against the installed SPT 5.0.1 assemblies (SPTarkov.Server.Core 5.0.1.0),
+    // 2.0.1 is compiled against the installed SPT 5.0.1 assemblies (SPTarkov.Server.Core 5.0.1.0),
     // so it loads on 5.0.1 and any newer 5.0.x server.
-    public Version Version { get; init; } = new("2.0.0", false);
+    public Version Version { get; init; } = new("2.0.1", false);
     public Range SptVersion { get; init; } = new("~5.0.1", false);
     public bool HasPrepatcher { get; init; } = false;
     public List<string>? Incompatibilities { get; init; } = null;
